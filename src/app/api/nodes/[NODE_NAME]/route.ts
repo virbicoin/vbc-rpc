@@ -80,20 +80,21 @@ export async function GET(
       })
     );
 
+    // A question the node did not answer is null, not 0 or 'Unknown' (the page shows "—")
     const clientVersion =
       responses[0]?.status === 'fulfilled' && responses[0].value?.result
         ? responses[0].value.result
-        : 'Unknown';
+        : null;
 
     const blockHeight =
       responses[1]?.status === 'fulfilled' && responses[1].value?.result
         ? parseInt(responses[1].value.result, 16)
-        : 0;
+        : null;
 
     const peers =
       responses[2]?.status === 'fulfilled' && responses[2].value?.result
         ? parseInt(responses[2].value.result, 16)
-        : 0;
+        : null;
 
     const netListeningResponse = responses[3]?.status === 'fulfilled' ? responses[3].value : null;
     const netListeningAvailable = netListeningResponse && !netListeningResponse.error;

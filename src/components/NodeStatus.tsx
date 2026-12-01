@@ -97,8 +97,9 @@ export function NodeStatus() {
             throw new Error(data.error);
           }
 
-          const formattedVersion =
-            data.clientVersion?.split('/').slice(0, 2).join('/') || 'Unknown';
+          const formattedVersion = data.clientVersion
+            ? data.clientVersion.split('/').slice(0, 2).join('/')
+            : null;
           const now = new Date();
           const lastChecked = new Intl.DateTimeFormat(locale, {
             dateStyle: 'short',
@@ -107,9 +108,9 @@ export function NodeStatus() {
           }).format(now);
           updatedStatusData[node.id] = {
             lastChecked,
-            blockHeight: data.blockHeight || 0,
-            peers: data.peers || 0,
-            isServerRunning: data.isServerRunning || false,
+            blockHeight: typeof data.blockHeight === 'number' ? data.blockHeight : null,
+            peers: typeof data.peers === 'number' ? data.peers : null,
+            isServerRunning: data.isServerRunning === true,
             clientVersion: formattedVersion,
           };
         } catch (error) {
@@ -122,10 +123,11 @@ export function NodeStatus() {
           }).format(now);
           updatedStatusData[node.id] = {
             lastChecked,
-            blockHeight: 0,
-            peers: 0,
+            // not reached: down, and nothing else is known about it
+            blockHeight: null,
+            peers: null,
             isServerRunning: false,
-            clientVersion: 'Unknown',
+            clientVersion: null,
           };
         }
       });
