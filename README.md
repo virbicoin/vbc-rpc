@@ -65,11 +65,16 @@ Open [http://localhost:3000](http://localhost:3000) with your browser.
 | `npm run build`        | Production build                       |
 | `npm start`            | Production server                      |
 | `npm run check`        | All checks (lint + format + typecheck) |
+| `npm test`             | Unit tests (Node's test runner)        |
 | `npm run lint`         | ESLint check                           |
 | `npm run lint:fix`     | ESLint auto-fix                        |
 | `npm run typecheck`    | TypeScript type check                  |
 | `npm run format`       | Prettier format                        |
 | `npm run format:check` | Prettier check                         |
+
+> **Tests** — `npm test` runs the TypeScript files in `tests/` with Node's own test runner and
+> type stripping, without a build step or extra packages. It needs Node.js 22.18 or later
+> (`.nvmrc` is 24).
 
 > **Git pre-commit hook** — Running `npm install` configures a Git hook
 > (`.githooks/pre-commit`) that automatically runs `npm run check` before each
@@ -86,6 +91,20 @@ Open [http://localhost:3000](http://localhost:3000) with your browser.
 | `/health`          | GET    | Health check               |
 | `/`                | POST   | JSON-RPC proxy (via Nginx) |
 
+The status API asks the nodes on behalf of anyone who calls it, so it is guarded:
+
+- **Cache** — a node's status is kept in memory for 5 seconds, and requests that arrive while it
+  is being read share that one read. However many clients ask, a node gets one status read
+  (four JSON-RPC requests, each tried up to three times) at a time and every 5 seconds.
+- **Rate limit** — 120 requests a minute per client over `/api/nodes` and `/api/nodes/:name`
+  together, then `429` with `Retry-After`. The client is the address in the header named by
+  `TRUSTED_IP_HEADER` (default `X-Client-IP`), which the reverse proxy must set (see the Nginx
+  example); `X-Forwarded-For` and `X-Real-IP` are not read. Requests without it are counted
+  together, 600 a minute.
+- **Errors** — an error is answered with a fixed text (`Node not found`,
+  `Node temporarily unavailable`, `Too many requests`). Host names, URLs and connection errors
+  of the nodes go to the server log only.
+
 ## 📁 Project Structure
 
 ```
@@ -98,6 +117,8 @@ src/
 │   │   └── nodes/        # Node status API
 │   │       ├── route.ts  # GET /api/nodes
 │   │       ├── data.ts   # Node configuration (from env)
+│   │       ├── status.ts # Reading a node's status, and its cache
+│   │       ├── rate-limit.ts  # Per-client rate limit
 │   │       └── [NODE_NAME]/
 │   │           └── route.ts  # GET /api/nodes/:name
 │   └── health/
@@ -113,16 +134,18 @@ src/
 public/
 ├── favicon.ico
 └── VBC.svg
+tests/                    # Unit tests of the status API (npm test)
 ```
 
 ## ⚙️ Configuration
 
 ### Environment Variables
 
-| Variable | Description                                | Default |
-| -------- | ------------------------------------------ | ------- |
-| `PORT`   | Server port                                | `3000`  |
-| `NODES`  | Node config (JSON: `{"Name": "URL", ...}`) | None    |
+| Variable            | Description                                              | Default       |
+| ------------------- | -------------------------------------------------------- | ------------- |
+| `PORT`              | Server port                                              | `3000`        |
+| `NODES`             | Node config (JSON: `{"Name": "URL", ...}`)               | None          |
+| `TRUSTED_IP_HEADER` | Header in which the reverse proxy passes the client's IP | `X-Client-IP` |
 
 Example `.env`:
 
@@ -171,6 +194,9 @@ server {
         # GET → Next.js dashboard
         proxy_pass http://127.0.0.1:4000$request_uri;
         proxy_set_header Host $host;
+        # The status API limits requests per client by this header. Without it every visitor
+        # counts as one client. Behind another proxy, pass the address that proxy reports.
+        proxy_set_header X-Client-IP $remote_addr;
     }
 }
 ```

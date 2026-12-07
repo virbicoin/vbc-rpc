@@ -29,6 +29,9 @@ npm run format       # Prettier で整形
 npm run format:check # Prettier のチェックのみ
 npm run typecheck    # TypeScript の型チェック
 
+# テスト
+npm test             # tests/ のユニットテスト（Node 標準のテストランナー。Node 22.18 以上）
+
 # ビルド・デプロイ
 npm run build        # 本番ビルド
 npm start            # 本番サーバー起動（$PORT または 3000）
@@ -42,6 +45,7 @@ pre-commit フックが有効になります。コミット前に CI と同じ `
 
 - 自動修正: `npm run format` / `npm run lint:fix`
 - 緊急回避: `git commit --no-verify`
+- CI（`.github/workflows/ci.yml`）は `npm run check` に続けて `npm test` と `npm run build` も実行する
 
 ## アーキテクチャ
 
@@ -55,6 +59,8 @@ src/
 │   │   └── nodes/        # ノードステータス API エンドポイント
 │   │       ├── route.ts  # GET /api/nodes
 │   │       ├── data.ts   # ノード設定データ
+│   │       ├── status.ts # ノードへの問い合わせ・キャッシュ・エラー応答
+│   │       ├── rate-limit.ts  # クライアント単位のレート制限
 │   │       └── [NODE_NAME]/
 │   │           └── route.ts  # GET /api/nodes/:name
 │   └── health/
@@ -67,7 +73,26 @@ src/
 │   ├── UsageGuide.tsx
 │   ├── ThemeProvider.tsx
 │   └── ThemeToggle.tsx
+tests/                    # ユニットテスト（npm test）。fake-node.ts は偽の JSON-RPC ノード
 ```
+
+## ノードステータス API の保護（2026-12）
+
+`GET /api/nodes/:name` は、呼ばれるたびにノードへ 4 件の JSON-RPC（失敗すると各 3 回まで）を送っていた。1 件の公開リクエストがノードへの最大 12 件になり、誰でも使える負荷の増幅器だった。エラーのときは `error.message`（ノードのホスト名・URL・接続エラーを含みうる）を `details` としてそのまま返していた。
+
+設計ルール（必ず守る）:
+
+- **ノードへの問い合わせは `getNodeStatus()`（`status.ts`）を通す。** 読み取り中のものは相乗りし、結果は読み取りが終わってから 5 秒（`STATUS_TTL_MS`）使い回す。失敗した読み取りも同じ時間だけ覚える（落ちているノードを、動いているノードより頻繁に叩かない）。何人が呼んでも、ノード 1 台への読み取りは同時に 1 つ・5 秒に 1 回
+- **両方のルートの先頭で `limitRequest(request)`（`rate-limit.ts`）を呼ぶ。** クライアントは、リバースプロキシが付ける 1 本のヘッダー（`TRUSTED_IP_HEADER`、既定 `X-Client-IP`。vbc-explorer と同じ決まり）のアドレスで、1 分 120 回まで（一覧と個別の合計）。超えたら 429 と `Retry-After`。`X-Forwarded-For` / `X-Real-IP` は読まない（クライアントが自分で付けられる）。ヘッダーのないリクエストは全部まとめて 1 分 600 回（nginx がヘッダーを付けていない構成では全訪問者がここに入るので、1 クライアントの枠より大きい）
+- **エラーの応答は固定の文だけ**（`Node not found`・`Node temporarily unavailable`・`Too many requests`）。`error.message` を応答に入れない。詳細は `console.error` でサーバーのログにだけ出す
+- ノードが答えなかった値は今までどおり null（200 で返す）。応答の形は変えていない
+- **`src/app/api/nodes/` の中と `tests/` の相対 import は拡張子 `.ts` まで書き、`next/server` を実行時に import しない**（応答は標準の `Response.json()`）。テストは依存を足さずに Node 標準のテストランナーと型の除去で動かしていて、素の Node は拡張子のない相対 import も `next/server` も解決できない。`tsconfig.json` の `allowImportingTsExtensions` はそのため
+- キャッシュもレート制限もプロセス内のメモリー（タイマーなし）。プロセスを複数にしたら、それぞれが別に数える
+- テスト: `tests/rate-limit.test.ts`、`tests/status.test.ts`、`tests/nodes-api.test.ts`（実際のルートを偽ノードにつないで、ノードに届いた件数まで確かめる）。テストが止まったままにならないよう `--test-timeout` を付けてある
+
+本番反映時の注意:
+
+- nginx の GET 用の `location` に `proxy_set_header X-Client-IP $remote_addr;` を足す（README の例）。足すまでは全訪問者が「不明」の 1 つの枠（1 分 600 回）で数えられる。キャッシュはヘッダーがなくても効く
 
 ## コーディング規約
 
@@ -92,6 +117,7 @@ src/
   ```
   NODES='{"Node 1":"http://host1:8329","Node 2":"http://host2:8329"}'
   ```
+- `TRUSTED_IP_HEADER` — リバースプロキシがクライアントの IP を入れるヘッダー名（既定: `X-Client-IP`）。ノードステータス API のレート制限がこれでクライアントを見分ける
 
 ## VirBiCoin ネットワーク情報
 
@@ -136,7 +162,7 @@ VirBiCoin エコシステムは以下のリポジトリで構成されていま�
 ### 依存関係
 
 - **go-virbicoin** と **open-virbicoin**: 同じ VirBiCoin ネットワーク（chainId 329）の 2 つのクライアント実装（Gvbc は Go、Ovbc は Rust）。報酬・フォークブロックなどコンセンサスに関わる変更は必ず両方に同時に入れる
-- **vbc-explorer** → ノードの JSON-RPC（Gvbc / Ovbc）。内部取引の索引は Parity 形式の `trace_transaction` を使うため Ovbc が必要（本番の explorer は Ovbc の IPC ソケットを読む）
+- **vbc-explorer** → ノードの JSON-RPC（Gvbc / Ovbc）。内部取引の索引はノードのコールトレースを使う: Ovbc の `trace_transaction`（Parity 形式）か、Gvbc の `debug_traceTransaction` + `callTracer`（アーカイブノードと `debug` API が必要）。どちらのクライアントでも動く（本番の explorer は 2026-12 から Gvbc のアーカイブノードを読み、待機系は Ovbc を読む）
 - **vbc-stats** ← Gvbc は組み込みの ethstats レポーター（`--ethstats`）で直接報告し、Ovbc は **vbc-stats-api** を介して報告する
 - **vbc-pool** → ノードの JSON-RPC（Gvbc / Ovbc。本番は両方）から作業を取得し、ブロックの確定と支払いを行う。シェアの検証は `proxy/miner.go` の純 Go 実装で、vbc-hash には依存しない
 - **vbc-rpc** → 各ノードの JSON-RPC（8329）に状態を問い合わせるだけ。公開 RPC（rpc.virbicoin.com）への POST は nginx がノードへ中継し、このアプリを通らない
