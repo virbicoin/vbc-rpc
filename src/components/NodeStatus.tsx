@@ -11,6 +11,7 @@ interface NodeStatusData {
   lastChecked: string;
   blockHeight: number | null;
   peers: number | null;
+  /** null: not known, because this page could not ask (rate limited or the service failed) */
   isServerRunning: boolean | null;
   clientVersion: string | null;
 }
@@ -21,6 +22,7 @@ export function NodeStatus() {
   const [nodes, setNodes] = useState<Node[]>([]);
   const [statusData, setStatusData] = useState<Record<number, NodeStatusData>>({});
   const [loading, setLoading] = useState(true);
+  const [listFailed, setListFailed] = useState(false);
 
   const locale = typeof window !== 'undefined' ? navigator.language : 'en-US';
   const timeZone =
@@ -32,28 +34,35 @@ export function NodeStatus() {
         const cachedNodes = localStorage.getItem('nodes');
         const cachedNodesTimestamp = localStorage.getItem('nodesTimestamp');
 
+        let list: Node[] | null = null;
         if (cachedNodes && cachedNodesTimestamp) {
           const timestamp = parseInt(cachedNodesTimestamp);
           if (Date.now() - timestamp < CACHE_DURATION) {
-            setNodes(JSON.parse(cachedNodes));
-            return;
+            list = JSON.parse(cachedNodes);
           }
         }
 
-        const res = await fetch('/api/nodes');
-        if (!res.ok) throw new Error(`Failed to fetch nodes: ${res.status}`);
-        const names: string[] = await res.json();
-        const formattedNodes = names.map((name, index) => ({
-          id: index + 1,
-          name,
-        }));
+        if (!list) {
+          const res = await fetch('/api/nodes');
+          if (!res.ok) throw new Error(`Failed to fetch nodes: ${res.status}`);
+          const names: string[] = await res.json();
+          list = names.map((name, index) => ({
+            id: index + 1,
+            name,
+          }));
 
-        localStorage.setItem('nodes', JSON.stringify(formattedNodes));
-        localStorage.setItem('nodesTimestamp', Date.now().toString());
+          localStorage.setItem('nodes', JSON.stringify(list));
+          localStorage.setItem('nodesTimestamp', Date.now().toString());
+        }
 
-        setNodes(formattedNodes);
+        setNodes(list);
+        // with no node there is no status to wait for
+        if (list.length === 0) setLoading(false);
       } catch (error) {
+        // e.g. 429 for too many requests: say so instead of loading for ever
         console.error('Error fetching nodes:', error);
+        setListFailed(true);
+        setLoading(false);
       }
     };
 
@@ -84,11 +93,10 @@ export function NodeStatus() {
           const encodedNodeName = encodeURIComponent(node.name);
           const res = await fetch(`/api/nodes/${encodedNodeName}`);
 
+          // A node that does not answer is reported with 200 and isServerRunning false. Any other
+          // status (429 too many requests, a 5xx of this service) says nothing about the node.
           if (!res.ok) {
-            if (res.status === 502 || res.status === 503) {
-              throw new Error(`Node ${node.name} is temporarily unavailable (${res.status})`);
-            }
-            throw new Error(`Failed to fetch data for node ${node.name}: ${res.status}`);
+            throw new Error(`Could not ask for node ${node.name}: ${res.status}`);
           }
 
           const data = await res.json();
@@ -123,10 +131,10 @@ export function NodeStatus() {
           }).format(now);
           updatedStatusData[node.id] = {
             lastChecked,
-            // not reached: down, and nothing else is known about it
+            // not asked: shown as Unknown, not Offline
             blockHeight: null,
             peers: null,
-            isServerRunning: false,
+            isServerRunning: null,
             clientVersion: null,
           };
         }
@@ -134,8 +142,15 @@ export function NodeStatus() {
 
       await Promise.allSettled(fetchPromises);
 
-      localStorage.setItem('nodeStatus', JSON.stringify(updatedStatusData));
-      localStorage.setItem('nodeStatusTimestamp', Date.now().toString());
+      // Keep only a complete answer: a node that could not be asked is asked again at the next
+      // visit, not shown as Unknown for the next five minutes.
+      const allAnswered = nodes.every(
+        (node) => typeof updatedStatusData[node.id]?.isServerRunning === 'boolean'
+      );
+      if (allAnswered) {
+        localStorage.setItem('nodeStatus', JSON.stringify(updatedStatusData));
+        localStorage.setItem('nodeStatusTimestamp', Date.now().toString());
+      }
 
       setStatusData(updatedStatusData);
       setLoading(false);
@@ -211,19 +226,22 @@ export function NodeStatus() {
                     </span>
                   </td>
                   <td>
-                    {statusData[node.id]?.isServerRunning === null ? (
-                      <span className="status-loading inline-flex items-center rounded-full px-3 py-1 text-xs font-medium">
-                        Loading...
-                      </span>
-                    ) : statusData[node.id]?.isServerRunning ? (
+                    {statusData[node.id]?.isServerRunning === true ? (
                       <span className="status-online inline-flex items-center rounded-full px-3 py-1 text-xs font-medium">
                         <span className="mr-1.5 h-1.5 w-1.5 animate-pulse rounded-full bg-green-400"></span>
                         Online
                       </span>
-                    ) : (
+                    ) : statusData[node.id]?.isServerRunning === false ? (
                       <span className="status-offline inline-flex items-center rounded-full px-3 py-1 text-xs font-medium">
                         <span className="mr-1.5 h-1.5 w-1.5 rounded-full bg-red-400"></span>
                         Offline
+                      </span>
+                    ) : (
+                      <span
+                        className="status-loading inline-flex items-center rounded-full px-3 py-1 text-xs font-medium"
+                        title="Not checked: too many requests or the status service is busy. Reload the page in a minute."
+                      >
+                        Unknown
                       </span>
                     )}
                   </td>
@@ -242,7 +260,9 @@ export function NodeStatus() {
             ) : (
               <tr>
                 <td colSpan={6} className="text-muted py-8 text-center">
-                  No nodes available
+                  {listFailed
+                    ? 'Could not load the node list. Reload the page in a minute.'
+                    : 'No nodes available'}
                 </td>
               </tr>
             )}

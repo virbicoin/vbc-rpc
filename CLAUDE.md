@@ -86,6 +86,7 @@ tests/                    # ユニットテスト（npm test）。fake-node.ts �
 - **両方のルートの先頭で `limitRequest(request)`（`rate-limit.ts`）を呼ぶ。** クライアントは、リバースプロキシが付ける 1 本のヘッダー（`TRUSTED_IP_HEADER`、既定 `X-Client-IP`。vbc-explorer と同じ決まり）のアドレスで、1 分 120 回まで（一覧と個別の合計）。超えたら 429 と `Retry-After`。`X-Forwarded-For` / `X-Real-IP` は読まない（クライアントが自分で付けられる）。ヘッダーのないリクエストは全部まとめて 1 分 600 回（nginx がヘッダーを付けていない構成では全訪問者がここに入るので、1 クライアントの枠より大きい）
 - **エラーの応答は固定の文だけ**（`Node not found`・`Node temporarily unavailable`・`Too many requests`）。`error.message` を応答に入れない。詳細は `console.error` でサーバーのログにだけ出す
 - ノードが答えなかった値は今までどおり null（200 で返す）。応答の形は変えていない
+- **画面（`NodeStatus.tsx`）で「Offline」と出すのは、200 で `isServerRunning: false` が返ったときだけ。** 429・5xx・通信の失敗は、ノードのことが何もわからないので「Unknown」（`isServerRunning: null`。ツールチップで理由を出す）。ブラウザーの localStorage に 5 分残すのは、全ノードが 200 で答えたときだけ（2026-12-08 まで、429 で全ノードが「Offline」になり、それを 5 分覚えていた）。ノードの一覧が取れないときは、読み込み中のまま止めずに文で知らせる
 - **`src/app/api/nodes/` の中と `tests/` の相対 import は拡張子 `.ts` まで書き、`next/server` を実行時に import しない**（応答は標準の `Response.json()`）。テストは依存を足さずに Node 標準のテストランナーと型の除去で動かしていて、素の Node は拡張子のない相対 import も `next/server` も解決できない。`tsconfig.json` の `allowImportingTsExtensions` はそのため
 - キャッシュもレート制限もプロセス内のメモリー（タイマーなし）。プロセスを複数にしたら、それぞれが別に数える
 - テスト: `tests/rate-limit.test.ts`、`tests/status.test.ts`、`tests/nodes-api.test.ts`（実際のルートを偽ノードにつないで、ノードに届いた件数まで確かめる）。テストが止まったままにならないよう `--test-timeout` を付けてある

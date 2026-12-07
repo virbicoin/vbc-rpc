@@ -105,6 +105,11 @@ The status API asks the nodes on behalf of anyone who calls it, so it is guarded
   `Node temporarily unavailable`, `Too many requests`). Host names, URLs and connection errors
   of the nodes go to the server log only.
 
+The page shows a node as **Offline** only when the API answered that the node did not respond.
+When the page could not ask (a `429`, or an error of this service), the node is shown as
+**Unknown**, and that answer is not kept in the browser: the page keeps a complete answer for
+5 minutes and asks again on the next visit after an incomplete one.
+
 ## 📁 Project Structure
 
 ```
